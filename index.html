@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Finding God">
+<meta name="theme-color" content="#0066CC">
+<title>Finding God</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font-family:-apple-system,system-ui,sans-serif;color:#1d1d1f;background:#fff}
+#app{height:100%;height:100dvh;max-width:700px;margin:0 auto;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
+main{flex:1;min-height:0;overflow:auto;padding:12px 16px;display:flex;flex-direction:column;gap:12px}
+h1{margin:0;font-size:28px}
+input,select,textarea{width:100%;font:16px -apple-system,system-ui,sans-serif;border:1px solid #d2d2d7;border-radius:12px;padding:11px 14px;background:#fff;color:#1d1d1f}
+input[type=checkbox]{width:22px;height:22px}
+label{display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:600}
+button,.btn{min-height:44px;flex:none;border-radius:22px;border:1px solid #d2d2d7;background:#fff;color:#1d1d1f;font-size:15px;padding:0 16px;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+.primary{background:#0066CC;border-color:#0066CC;color:#fff;font-weight:700}
+.outline{border-color:#0066CC;color:#0066CC;font-weight:600}
+.link{border:0;color:#0066CC;padding:0;align-self:flex-start}
+.row{display:flex;gap:8px;flex:none}.row>*{flex:1}
+.chips{display:flex;gap:6px;overflow-x:auto;flex:none}
+.muted{color:#515154;font-size:14px}.stars{color:#0066CC}
+#map{flex:1;min-height:300px;border-radius:14px;z-index:0}
+.pin span{display:inline-block;transform:translate(-50%,-50%);white-space:nowrap;background:#0066CC;color:#fff;border:2px solid #fff;border-radius:20px;padding:8px 10px;font-size:13px;box-shadow:0 2px 6px rgba(0,0,0,.3)}
+.item{border:0;border-top:1px solid #e5e5ea;border-radius:0;padding:12px 0;justify-content:flex-start;text-align:left;flex-direction:column;align-items:flex-start;gap:3px;width:100%}
+.photos{display:flex;gap:6px;overflow-x:auto;flex:none}.photos img{height:160px;border-radius:12px;background:#d6e8fb;min-width:120px}
+nav{display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));border-top:1px solid #e5e5ea}
+nav button{flex:1;border:0}nav button.primary{border:0}
+.pick button{border:0;font-size:36px;color:#0066CC;padding:0 6px}
+#toast{position:fixed;left:16px;right:16px;top:calc(12px + env(safe-area-inset-top));background:#1d1d1f;color:#fff;border-radius:12px;padding:12px 16px;z-index:2000;display:none}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="toast" role="status"></div>
+<script>
+var API = 'https://script.google.com/macros/s/AKfycbwUflNjUuW40LPBmRxBsn_6pA2PmNvl3y7mtEIY7zFWGt13J3CXzd6aH_4NWiZ8Q8o9/exec';
+var TYPES = ['Pub', 'Restaurant', 'Café', 'Bar'];
+var code = store('fg_code') || '', me = store('fg_me') || '';
+var data = null, view = 'map', current = null, typeFilter = 'All', who = 'Everyone', sort = 'Top rated';
+var map = null, mapAt = [51.5072, -0.1276], mapZoom = 11, here = null, photoCache = {};
+var app = document.getElementById('app');
+
+function store(k, v) {
+  try {
+    if (v === undefined) return localStorage.getItem(k);
+    localStorage.setItem(k, v);
+  } catch (e) { return null; }
+}
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}
+function $(id) { return document.getElementById(id); }
+function toast(msg) {
+  var t = $('toast'); t.textContent = msg; t.style.display = 'block';
+  clearTimeout(t.timer); t.timer = setTimeout(function () { t.style.display = 'none'; }, 4000);
+}
+function call(body) {
+  body.code = code;
+  return fetch(API, {method: 'POST', body: JSON.stringify(body)})
+    .then(function (r) { return r.json(); })
+    .catch(function () { throw new Error("Couldn't reach the Google Sheet. Check your signal and try again."); })
+    .then(function (r) { if (!r.ok) throw new Error(r.error); return r; });
+}
+function refresh() {
+  return call({action: 'list'}).then(function (r) {
+    data = r; store('fg_data', JSON.stringify(r));
+  });
+}
+
+function placeById(id) { return data.places.filter(function (p) { return p.id === id; })[0]; }
+function reviewsFor(id) { return data.reviews.filter(function (r) { return r.placeId === id; }); }
+function rated(id) { return reviewsFor(id).filter(function (r) { return Number(r.stars) > 0; }); }
+function score(id) {
+  var r = rated(id);
+  return r.length ? r.reduce(function (a, x) { return a + Number(x.stars); }, 0) / r.length : 0;
+}
+function starText(n) { var k = Math.round(n); return '★★★★★'.slice(0, k) + '☆☆☆☆☆'.slice(0, 5 - k); }
+function summary(id) {
+  var n = rated(id).length;
+  if (!n) return '<span class="muted">Want to go</span>';
+  return '<span class="stars">' + starText(score(id)) + ' ' + score(id).toFixed(1) + '</span> <span class="muted">· ' + n + (n === 1 ? ' review' : ' reviews') + '</span>';
+}
+function hasPin(p) { return p.lat !== '' && p.lng !== ''; }
+function km(p) {
+  if (!here || !hasPin(p)) return 1e9;
+  var x = (p.lng - here[1]) * Math.cos(here[0] * Math.PI / 180), y = p.lat - here[0];
+  return Math.sqrt(x * x + y * y) * 111;
+}
+function visible() {
+  return data.places.filter(function (p) {
+    if (typeFilter !== 'All' && p.type !== typeFilter) return false;
+    return who === 'Everyone' || reviewsFor(p.id).some(function (r) { return r.person === who; });
+  });
+}
+function locate() {
+  return new Promise(function (ok, no) {
+    if (!navigator.geolocation) return no(new Error('Location is not available'));
+    navigator.geolocation.getCurrentPosition(function (pos) {
+      here = [pos.coords.latitude, pos.coords.longitude]; ok(here);
+    }, function () { no(new Error('Allow location access for this page, then try again')); }, {enableHighAccuracy: true, timeout: 15000});
+  });
+}
+function geo(path) {
+  return fetch('https://nominatim.openstreetmap.org/' + path + '&format=jsonv2&addressdetails=1&accept-language=en-GB')
+    .then(function (r) { return r.json(); });
+}
+function shortAddress(a) {
+  a = a || {};
+  return [[a.house_number, a.road].filter(Boolean).join(' '), a.suburb, a.city || a.town || a.village, a.postcode, a.country].filter(Boolean).join(', ');
+}
+
+function go(v, id) { view = v; if (id !== undefined) current = id; render(); }
+function render() {
+  if (map) { mapAt = map.getCenter(); mapZoom = map.getZoom(); map.remove(); map = null; }
+  if (!me || !data) return joinScreen();
+  ({map: mapScreen, list: listScreen, place: placeScreen, add: addScreen})[view]();
+}
+function frame(html, tabs) {
+  app.innerHTML = '<main>' + html + '</main>' + (tabs ? '<nav>' +
+    '<button data-go="map">' + (view === 'map' ? '<b>Map</b>' : 'Map') + '</button>' +
+    '<button class="primary" data-go="add">Add</button>' +
+    '<button data-go="list">' + (view === 'list' ? '<b>List</b>' : 'List') + '</button></nav>' : '');
+  app.querySelectorAll('[data-go]').forEach(function (b) {
+    b.onclick = function () { go(b.dataset.go, null); };
+  });
+}
+
+function joinScreen() {
+  frame('<h1 style="margin-top:48px">Finding God</h1><p class="muted">Pubs, restaurants, cafés and bars our group rates.</p>' +
+    '<label>Group passcode<input id="code" type="password" autocapitalize="off"></label>' +
+    '<div id="names"></div><button class="primary" id="next">Continue</button>');
+  $('next').onclick = function () {
+    if ($('who')) { me = $('who').value; store('fg_me', me); view = 'map'; return render(); }
+    code = $('code').value.trim();
+    $('next').textContent = 'Checking…';
+    var saved = me; me = '';
+    refresh().then(function () {
+      store('fg_code', code);
+      $('names').innerHTML = '<label>Who are you?<select id="who">' + data.people.map(function (n) {
+        return '<option' + (n === saved ? ' selected' : '') + '>' + esc(n) + '</option>';
+      }).join('') + '</select></label>';
+      $('next').textContent = 'Join the group';
+    }).catch(function (e) { $('next').textContent = 'Continue'; toast(e.message); });
+  };
+}
+
+function chips() {
+  var names = {All: 'All', Pub: 'Pubs', Restaurant: 'Food', 'Café': 'Cafés', Bar: 'Bars'};
+  return '<div class="chips">' + Object.keys(names).map(function (t) {
+    return '<button data-type="' + t + '" class="' + (t === typeFilter ? 'primary' : '') + '">' + names[t] + '</button>';
+  }).join('') + '</div>';
+}
+function bindChips() {
+  app.querySelectorAll('[data-type]').forEach(function (b) {
+    b.onclick = function () { typeFilter = b.dataset.type; render(); };
+  });
+}
+
+function mapScreen() {
+  frame('<div class="row" style="align-items:center"><h1>Finding God</h1><button id="reload" style="flex:none">Refresh</button></div>' +
+    '<form id="search"><input id="q" type="search" placeholder="Search places or a city" aria-label="Search places or a city"></form>' +
+    chips() + '<button class="outline" id="near">Near me</button><div id="map"></div>', true);
+  bindChips();
+  map = L.map('map').setView(mapAt, mapZoom);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '© OpenStreetMap contributors'}).addTo(map);
+  visible().filter(hasPin).forEach(function (p) {
+    var label = esc(p.type === 'Restaurant' ? 'Food' : p.type) + ' ' + (rated(p.id).length ? '★' + score(p.id).toFixed(1) : '♡');
+    L.marker([p.lat, p.lng], {title: String(p.name), icon: L.divIcon({className: 'pin', html: '<span>' + label + '</span>', iconSize: [0, 0]})})
+      .addTo(map).on('click', function () { go('place', p.id); });
+  });
+  $('near').onclick = function () { locate().then(function (h) { map.setView(h, 15); }).catch(function (e) { toast(e.message); }); };
+  $('reload').onclick = function () { refresh().then(function () { render(); toast('Up to date'); }).catch(function (e) { toast(e.message); }); };
+  $('search').onsubmit = function (ev) {
+    ev.preventDefault();
+    var q = $('q').value.trim(); if (!q) return;
+    var hit = data.places.filter(function (p) { return String(p.name).toLowerCase().indexOf(q.toLowerCase()) >= 0; })[0];
+    if (hit) return go('place', hit.id);
+    geo('search?limit=1&q=' + encodeURIComponent(q)).then(function (r) {
+      if (r.length) map.setView([+r[0].lat, +r[0].lon], 13); else toast('Nothing found');
+    }).catch(function () { toast('Search is not available just now'); });
+  };
+}
+
+function options(list, chosen) {
+  return list.map(function (x) { return '<option' + (x === chosen ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join('');
+}
+function listScreen() {
+  var items = visible().sort(function (a, b) {
+    if (sort === 'Newest') return new Date(b.created) - new Date(a.created);
+    if (sort === 'Nearest') return km(a) - km(b);
+    return score(b.id) - score(a.id);
+  });
+  frame('<h1>All places</h1><div class="row"><select id="who" aria-label="Filter by friend">' + options(['Everyone'].concat(data.people), who) +
+    '</select><select id="sort" aria-label="Sort by">' + options(['Top rated', 'Newest', 'Nearest'], sort) + '</select></div>' + chips() +
+    '<div>' + (items.length ? items.map(function (p) {
+      return '<button class="item" data-id="' + esc(p.id) + '"><b style="font-size:17px">' + esc(p.name) + '</b><span class="muted">' + esc(p.type) + ' · ' + esc(p.address) + '</span><span>' + summary(p.id) + '</span></button>';
+    }).join('') : '<p class="muted">Nothing here yet. Tap Add.</p>') + '</div>', true);
+  bindChips();
+  $('who').onchange = function () { who = this.value; render(); };
+  $('sort').onchange = function () {
+    sort = this.value;
+    if (sort === 'Nearest' && !here) locate().then(render).catch(function (e) { toast(e.message); });
+    else render();
+  };
+  app.querySelectorAll('[data-id]').forEach(function (b) { b.onclick = function () { go('place', b.dataset.id); }; });
+}
+
+function placeScreen() {
+  var p = placeById(current);
+  if (!p) return go('map');
+  var rs = reviewsFor(p.id);
+  var mine = rs.filter(function (r) { return r.person === me; })[0];
+  var ids = [];
+  rs.forEach(function (r) { if (r.photoIds) ids = ids.concat(String(r.photoIds).split(',')); });
+  var where = hasPin(p) ? p.lat + ',' + p.lng : encodeURIComponent(p.name + ' ' + p.address);
+  frame('<button class="link" data-go="map">‹ Back</button>' +
+    (ids.length ? '<div class="photos">' + ids.map(function (i) { return '<img data-photo="' + esc(i) + '" alt="Photo of ' + esc(p.name) + '">'; }).join('') + '</div>' : '') +
+    '<h1>' + esc(p.name) + '</h1><div class="muted">' + esc(p.type) + ' · ' + esc(p.address) + '</div><div>' + summary(p.id) + '</div>' +
+    '<div class="row"><a class="btn" target="_blank" rel="noopener" href="https://maps.apple.com/?daddr=' + where + '">Directions</a>' +
+    (mine ? '' : '<button id="want">Want to go</button>') + '</div>' +
+    rs.map(function (r) {
+      return '<div style="border-top:1px solid #e5e5ea;padding-top:10px"><b>' + esc(r.person) + '</b> <span class="stars">' +
+        (Number(r.stars) ? starText(r.stars) : '♡ Want to go') + '</span><div style="white-space:pre-wrap">' + esc(r.review) + '</div></div>';
+    }).join('') +
+    '<button class="primary" id="review">' + (mine ? 'Edit my review' : 'Add my review') + '</button>', true);
+  $('review').onclick = function () { go('add'); };
+  if ($('want')) $('want').onclick = function () {
+    this.disabled = true;
+    call({action: 'save', person: me, placeId: p.id, wantToGo: true}).then(refresh).then(render)
+      .catch(function (e) { toast(e.message); render(); });
+  };
+  app.querySelectorAll('[data-photo]').forEach(function (img) {
+    var id = img.dataset.photo;
+    photoCache[id] = photoCache[id] || call({action: 'photo', photoId: id}).then(function (r) { return 'data:' + r.type + ';base64,' + r.data; });
+    photoCache[id].then(function (src) { img.src = src; }).catch(function () { delete photoCache[id]; });
+  });
+}
+
+function shrink(file) {
+  return new Promise(function (ok, no) {
+    var img = new Image(), url = URL.createObjectURL(file);
+    img.onload = function () {
+      var s = Math.min(1, 1280 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      ok(c.toDataURL('image/jpeg', 0.7).split(',')[1]);
+    };
+    img.onerror = function () { no(new Error("That photo couldn't be read")); };
+    img.src = url;
+  });
+}
+
+function addScreen() {
+  var p = current ? placeById(current) : null;
+  var mine = p ? reviewsFor(p.id).filter(function (r) { return r.person === me; })[0] : null;
+  var stars = mine ? Number(mine.stars) || 0 : 0;
+  var spot = null;
+  frame('<button class="link" id="cancel">Cancel</button><h1>' + (p ? esc(p.name) : 'Add a place') + '</h1>' +
+    (p ? '' : '<label>Place name<input id="name" maxlength="100"></label>' +
+      '<div class="row"><button class="outline" id="find">Search by name</button><button class="outline" id="loc">Use my location</button></div>' +
+      '<div id="results"></div><label>Address or town<input id="address" maxlength="200" placeholder="Anywhere in the world"></label>' +
+      '<label>Type<select id="type">' + options(TYPES) + '</select></label>') +
+    '<div><b style="font-size:14px">Your stars</b><div class="pick" id="pick"></div></div>' +
+    '<label>Short review<textarea id="text" rows="4" maxlength="600">' + esc(mine ? mine.review : '') + '</textarea></label>' +
+    '<label>Add photos (up to 4)<input id="files" type="file" accept="image/*" multiple></label>' +
+    '<label style="flex-direction:row;align-items:center"><input id="wtg" type="checkbox">I haven\'t been: save as "Want to go"</label>' +
+    '<button class="primary" id="save">Save</button>', false);
+  function drawStars() {
+    $('pick').innerHTML = [1, 2, 3, 4, 5].map(function (i) {
+      return '<button aria-label="' + i + ' stars" aria-pressed="' + (i === stars) + '" data-n="' + i + '">' + (i <= stars ? '★' : '☆') + '</button>';
+    }).join('');
+    $('pick').querySelectorAll('button').forEach(function (b) { b.onclick = function () { stars = +b.dataset.n; drawStars(); }; });
+  }
+  drawStars();
+  if (mine && mine.wantToGo === true) $('wtg').checked = true;
+  $('cancel').onclick = function () { go(p ? 'place' : 'map'); };
+  function offer(list) {
+    if (!list.length) return toast('Nothing found. Type the details instead.');
+    $('results').innerHTML = list.map(function (x, i) {
+      return '<button class="item" data-i="' + i + '"><b>' + esc(x.name) + '</b><span class="muted">' + esc(x.address) + '</span></button>';
+    }).join('');
+    $('results').querySelectorAll('button').forEach(function (b) {
+      b.onclick = function () {
+        var x = list[b.dataset.i];
+        spot = [x.lat, x.lng];
+        if (x.name !== 'Just this address') $('name').value = x.name;
+        $('address').value = x.address;
+        if (x.type) $('type').value = x.type;
+        $('results').innerHTML = '';
+      };
+    });
+  }
+  var KIND = {pub: 'Pub', restaurant: 'Restaurant', cafe: 'Café', bar: 'Bar'};
+  if (!p) {
+    $('address').oninput = function () { spot = null; };
+    $('find').onclick = function () {
+      var q = $('name').value.trim(); if (!q) return toast('Type a name first');
+      var near = here ? '&viewbox=' + [here[1] - 0.2, here[0] + 0.2, here[1] + 0.2, here[0] - 0.2].join(',') : '&viewbox=-0.5,51.7,0.3,51.3';
+      geo('search?limit=6&q=' + encodeURIComponent(q) + near).then(function (r) {
+        offer(r.map(function (x) { return {name: x.name || q, address: shortAddress(x.address), lat: +x.lat, lng: +x.lon, type: KIND[x.type]}; }));
+      }).catch(function () { toast('Search is not available just now'); });
+    };
+    $('loc').onclick = function () {
+      toast('Finding places near you…');
+      locate().then(function (h) {
+        var q = '[out:json][timeout:10];nwr(around:80,' + h[0] + ',' + h[1] + ')[amenity~"^(pub|restaurant|cafe|bar)$"][name];out center 15;';
+        var near = fetch('https://overpass-api.de/api/interpreter', {method: 'POST', body: new URLSearchParams({data: q})})
+          .then(function (r) { return r.json(); }).catch(function () { return {elements: []}; });
+        var addr = geo('reverse?lat=' + h[0] + '&lon=' + h[1]).catch(function () { return {}; });
+        return Promise.all([near, addr]).then(function (res) {
+          var street = shortAddress(res[1].address);
+          var list = (res[0].elements || []).map(function (e) {
+            var t = e.tags, own = [[t['addr:housenumber'], t['addr:street']].filter(Boolean).join(' '), t['addr:postcode']].filter(Boolean).join(', ');
+            return {name: t.name, address: own || street, lat: e.lat || e.center.lat, lng: e.lon || e.center.lon, type: KIND[t.amenity]};
+          });
+          list.push({name: 'Just this address', address: street, lat: h[0], lng: h[1]});
+          offer(list);
+        });
+      }).catch(function (e) { toast(e.message); });
+    };
+  }
+  $('save').onclick = function () {
+    var wtg = $('wtg').checked;
+    var body = {action: 'save', person: me, placeId: p ? p.id : '', wantToGo: wtg, stars: stars, review: $('text').value.trim()};
+    if (!p) { body.name = $('name').value.trim(); body.type = $('type').value; body.address = $('address').value.trim(); }
+    if (!p && !body.name) return toast('Add the place name');
+    if (!wtg && !stars) return toast('Tap a star rating');
+    var btn = this; btn.disabled = true; btn.textContent = 'Saving…';
+    var pin = Promise.resolve(spot);
+    if (!p && !spot && body.address) pin = geo('search?limit=1&q=' + encodeURIComponent(body.name + ', ' + body.address)).then(function (r) {
+      return r.length ? r : geo('search?limit=1&q=' + encodeURIComponent(body.address));
+    }).then(function (r) { return r.length ? [+r[0].lat, +r[0].lon] : null; }).catch(function () { return null; });
+    var photos = Promise.all([].slice.call($('files').files, 0, 4).map(shrink));
+    Promise.all([pin, photos]).then(function (res) {
+      if (res[0]) { body.lat = res[0][0]; body.lng = res[0][1]; }
+      body.photos = res[1];
+      return call(body);
+    }).then(function (r) {
+      return refresh().then(function () {
+        var saved = placeById(r.placeId);
+        go('place', r.placeId);
+        toast(saved && hasPin(saved) ? 'Saved' : "Saved, but without a map pin as the address wasn't found");
+      });
+    }).catch(function (e) { btn.disabled = false; btn.textContent = 'Save'; toast(e.message); });
+  };
+}
+
+try { data = JSON.parse(store('fg_data')); } catch (e) { data = null; }
+render();
+if (me && code) refresh().then(function () { if (view !== 'add') render(); }).catch(function (e) { toast(e.message); });
+</script>
+</body>
+</html>
